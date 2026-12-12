@@ -14,7 +14,7 @@ const en: Dict = {
   'nav.title': 'AI Web Scraper',
   'nav.logoAlt': 'AI Web Scraper logo',
 
-  'hero.badge': 'Production-ready · BYOK {providers} providers',
+  'hero.badge': 'Live demo · BYOK {providers} providers',
   'hero.title1': 'URL + a sentence',
   'hero.title2': 'becomes JSON.',
   'hero.subtitle': 'Extract structured data from any public website using artificial intelligence. Just provide the URL, describe what you want to extract, and choose your AI model.',
@@ -23,7 +23,7 @@ const en: Dict = {
   'hero.output': 'Output',
   'hero.samplePrompt': '"top 5 story titles"',
 
-  'pillars.label': 'Engineered for production',
+  'pillars.label': 'How it is built',
   'pillars.title': 'What separates this from a 30-line script',
   'pillars.ssrf.title': 'SSRF v2',
   'pillars.ssrf.desc': 'IDNA + IPv6 unwrap + IP allowlist computed before the request, re-checked on every subresource.',
@@ -187,7 +187,7 @@ const pt: Dict = {
   'nav.title': 'Web Scraper com IA',
   'nav.logoAlt': 'Logo do Web Scraper com IA',
 
-  'hero.badge': 'Pronto para produção · BYOK em {providers} provedores',
+  'hero.badge': 'Demo ao vivo · BYOK em {providers} provedores',
   'hero.title1': 'URL + uma frase',
   'hero.title2': 'vira JSON.',
   'hero.subtitle': 'Extraia dados estruturados de qualquer site público usando inteligência artificial. Forneça a URL, descreva o que deseja extrair e escolha seu modelo de IA.',
@@ -196,7 +196,7 @@ const pt: Dict = {
   'hero.output': 'Saída',
   'hero.samplePrompt': '"títulos das 5 principais histórias"',
 
-  'pillars.label': 'Feito para produção',
+  'pillars.label': 'Como foi construído',
   'pillars.title': 'O que separa isto de um script de 30 linhas',
   'pillars.ssrf.title': 'SSRF v2',
   'pillars.ssrf.desc': 'IDNA + desembrulho de IPv6 + lista de IPs permitidos calculada antes da requisição e reconferida em cada sub-recurso.',

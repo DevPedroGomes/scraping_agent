@@ -4,6 +4,8 @@
 
 A full-stack showcase that turns any public URL plus a natural-language prompt into structured JSON, checked against a schema when you define one. The frontend collects input, the backend renders the page in a hardened headless Chromium, converts the DOM to Markdown, and dispatches the cleaned content to the user's chosen LLM provider. The whole thing is engineered around a multi-layer SSRF / DNS-rebinding defense, prompt-injection isolation, per-key cache scoping, and IP-bound sessions.
 
+Live demo: <https://scraper.pgdev.com.br> (in the browser's language, English or Portuguese; free Groq models on a shared key, or bring your own key).
+
 ## Overview
 
 - **Showcase mode**: pick a Groq model and use the server's shared free key (rate-limited per IP).

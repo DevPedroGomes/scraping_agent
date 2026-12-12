@@ -3,6 +3,7 @@ name: Build & push image (VPS auto-pulls)
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +35,8 @@ jobs:
 
   build:
     needs: test
+    # Pull request só roda os testes: a imagem publicada é a que a VPS puxa.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
