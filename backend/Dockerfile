@@ -1,11 +1,14 @@
-FROM python:3.11-slim
+# bookworm fixo: a tag sem sufixo passou a apontar para o Debian trixie
+FROM python:3.11-slim-bookworm
 
 WORKDIR /app
 
 # Instalar dependencias do sistema para Playwright
+# libatomic1: o node que vem no driver do Playwright precisa dela para rodar o install
 RUN apt-get update && apt-get install -y \
     wget \
     gnupg \
+    libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Playwright browsers in shared chown-able location
