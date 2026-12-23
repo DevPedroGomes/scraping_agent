@@ -12,3 +12,6 @@
 
 # estado de runtime do teto diario — nunca versionar
 backend/data/
+
+# Local scrape cache
+scrape_cache.db*

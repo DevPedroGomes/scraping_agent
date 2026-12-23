@@ -15,17 +15,14 @@ Features:
 """
 
 import asyncio
-import ipaddress
 import json
 import logging
 import os
 import re
-import socket
 import time
 import uuid
 from typing import Any
 from datetime import datetime, timezone
-from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 from markdownify import markdownify as md
@@ -53,9 +50,10 @@ from app.models.schemas import (
 )
 from app.core.config import get_settings
 from app.core.cache import SQLiteCache
-from app.core.url_validator import validate_url, BLOCKED_IP_NETWORKS
+from app.core.url_validator import validate_url
+from app.services.egress_proxy import EgressProxy
+from app.services.route_guard import make_ssrf_route_handler
 from app.core.constants import (
-    BLOCKED_RESOURCE_TYPES,
     STEALTH_ARGS,
     DEFAULT_ARGS,
     HARMFUL_ARGS,
@@ -212,91 +210,6 @@ class OutputValidator:
         return isinstance(value, expected)
 
 
-async def _intercept_route(route):
-    """Block unnecessary resource types for performance."""
-    if route.request.resource_type in BLOCKED_RESOURCE_TYPES:
-        await route.abort()
-    else:
-        await route.continue_()
-
-
-def _ip_is_blocked(ip_str: str) -> bool:
-    """Check if an IP is in any SSRF-blocked network."""
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return True
-    for network in BLOCKED_IP_NETWORKS:
-        if ip in network:
-            return True
-    return False
-
-
-def _make_ssrf_route_handler(allowed_ips: set[str]):
-    """Build a Playwright route handler that aborts requests to disallowed IPs.
-
-    Defends against DNS rebinding: re-resolve the hostname for every request
-    issued by the page (subresources, redirects). If any resolved IP is not in
-    the original allow-set or hits a blocked network, abort.
-    """
-    allowed = set(allowed_ips or set())
-
-    async def handler(route):
-        try:
-            # Resource-type performance filter still applies
-            if route.request.resource_type in BLOCKED_RESOURCE_TYPES:
-                await route.abort()
-                return
-
-            req_url = route.request.url
-            try:
-                parsed = urlparse(req_url)
-            except Exception:
-                await route.abort("blockedbyclient")
-                return
-
-            scheme = (parsed.scheme or "").lower()
-            if scheme not in ("http", "https"):
-                # data:, blob:, ws:, etc. — let Playwright handle defaults
-                await route.continue_()
-                return
-
-            host = parsed.hostname
-            if not host:
-                await route.abort("blockedbyclient")
-                return
-
-            # Resolve IPs for this hostname now
-            try:
-                addrs = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-            except socket.gaierror:
-                await route.abort("blockedbyclient")
-                return
-
-            for ai in addrs:
-                ip = ai[4][0]
-                if "%" in ip:
-                    ip = ip.split("%", 1)[0]
-                if _ip_is_blocked(ip):
-                    await route.abort("blockedbyclient")
-                    return
-                if allowed and ip not in allowed:
-                    # DNS rebinding: hostname resolved to a new IP not in the
-                    # original allow-set. Abort.
-                    await route.abort("blockedbyclient")
-                    return
-
-            await route.continue_()
-        except Exception:
-            # Fail closed
-            try:
-                await route.abort("blockedbyclient")
-            except Exception:
-                pass
-
-    return handler
-
-
 # JS stealth script injected into every page
 _STEALTH_INIT_SCRIPT = """
     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
@@ -324,7 +237,8 @@ class BrowserPool:
     with a new page, avoiding the ~1-2s browser launch overhead per request.
     """
 
-    def __init__(self):
+    def __init__(self, egress: EgressProxy | None = None):
+        self._egress = egress or EgressProxy()
         self._playwright = None
         self._browser = None
         self._lock = asyncio.Lock()
@@ -343,14 +257,21 @@ class BrowserPool:
 
     def _build_launch_args(self, stealth_mode: bool) -> dict:
         """Build browser launch arguments."""
-        launch_args = {"headless": True}
+        # Every connection leaves through the egress proxy, loopback included
+        # (Chromium skips the proxy for loopback unless told otherwise). The
+        # resolver rule makes any direct connection fail instead of leaking.
+        flags = [
+            "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+            *WEBRTC_BLOCK_ARGS,
+        ]
+        launch_args = {
+            "headless": True,
+            "proxy": {"server": self._egress.url, "bypass": "<-loopback>"},
+        }
         if stealth_mode:
-            flags = list(DEFAULT_ARGS + STEALTH_ARGS)
-            # Add canvas fingerprint noise and WebRTC protection
-            flags.append(CANVAS_NOISE_ARG)
-            flags.extend(WEBRTC_BLOCK_ARGS)
-            launch_args["args"] = flags
+            flags += [*DEFAULT_ARGS, *STEALTH_ARGS, CANVAS_NOISE_ARG]
             launch_args["ignore_default_args"] = list(HARMFUL_ARGS)
+        launch_args["args"] = flags
         return launch_args
 
     def _build_context_options(self, stealth_mode: bool) -> dict:
@@ -399,6 +320,7 @@ class BrowserPool:
             if self._playwright is None:
                 self._playwright = await async_playwright().start()
 
+            await self._egress.start()
             launch_args = self._build_launch_args(stealth_mode)
             self._browser = await self._playwright.chromium.launch(**launch_args)
             logger.info("Chromium launched (idle timeout: %ds)", int(self._idle_timeout))
@@ -442,17 +364,17 @@ class BrowserPool:
         Each request gets its own context for cookie/storage isolation
         (like Scrapling does with proxy rotation mode).
 
-        If `allowed_ips` is provided, an SSRF/DNS-rebinding route guard is
-        registered at the context level — it runs for every subresource request.
+        `allowed_ips` feeds the route guard, an early filter on subresources.
+        The egress proxy is what keeps the page away from internal addresses.
         """
         await self._ensure_browser(stealth_mode)
 
         context_options = self._build_context_options(stealth_mode)
         context = await self._browser.new_context(**context_options)
 
-        # SSRF/DNS-rebinding guard MUST be registered before page creation so
+        # The route guard must be registered before page creation so
         # it captures the very first navigation request.
-        ssrf_handler = _make_ssrf_route_handler(allowed_ips or set())
+        ssrf_handler = make_ssrf_route_handler(allowed_ips or set())
         await context.route("**/*", ssrf_handler)
 
         page = await context.new_page()
@@ -549,6 +471,7 @@ class BrowserPool:
         if self._playwright:
             await self._playwright.stop()
             self._playwright = None
+        await self._egress.close()
 
 
 # Module-level singleton — shared across all requests

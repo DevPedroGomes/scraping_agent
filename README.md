@@ -28,7 +28,8 @@ flowchart TD
         S2[per-session 10 req/min<br/>5 scrapes/session]
         V[validate_url<br/>SSRF v2 + IDNA + IPv6 unwrap<br/>returns allowed_ips set]
         BP[BrowserPool<br/>Playwright Chromium<br/>desktop browser profile]
-        RG[context.route '**/*'<br/>per-request IP check]
+        RG[context.route '**/*'<br/>early filter]
+        EP[egress proxy<br/>resolve once, check,<br/>connect to checked IP]
         H2M[BeautifulSoup strip<br/>+ markdownify]
         TR2[truncate to 80% of<br/>model context window]
         CK[SQLiteCache.get<br/>key = sha256 url+actions+<br/>prompt+model+sha256 api_key]
@@ -40,7 +41,8 @@ flowchart TD
     CK -->|hit| RESP[JSON response]
     CK -->|miss| BP
     BP --> RG
-    RG -->|each subresource: re-resolve<br/>abort if blocked or off allow-set| H2M
+    RG --> EP
+    EP -->|public addresses only| H2M
     H2M --> TR2 --> WRAP --> LLM
 
     LLM --> P1[OpenAI<br/>chat.completions]
@@ -105,7 +107,7 @@ flowchart TD
 2. **Per-session limits** — 10 req/min and 5 successful scrapes per session. Pre-cached examples bypass the scrape counter.
 3. **URL validation** — `validate_url` rejects bad schemes, normalizes the host, resolves DNS, and returns `(ok, error, allowed_ips)`.
 4. **Cache lookup** — key derived from `url + actions JSON + prompt + model + sha256(api_key)[:16]`, all hashed with SHA-256. Hit returns the stored response with `cache_hit=True`.
-5. **Page fetch** — `BrowserPool` reuses a single Chromium instance and creates a fresh context per request (cookie isolation). Resource-type filter blocks images/media. The route handler that checks IPs is registered on the context **before** `new_page()` so it intercepts the first navigation.
+5. **Page fetch** — `BrowserPool` reuses a single Chromium instance and creates a fresh context per request (cookie isolation). Resource-type filter blocks images/media. Every connection the browser opens goes through the egress proxy, which only reaches public addresses.
 6. **Optional page actions** — `click`, `scroll`, `wait`, `type` (best-effort, individual failures don't abort the run).
 7. **HTML cleanup** — BeautifulSoup strips `script/style/nav/footer/header/aside/iframe/svg/canvas/video/audio/form/input/button/select/textarea` and HTML comments.
 8. **Markdown conversion** — `markdownify` with ATX headings, dash bullets, anchors stripped; whitespace collapsed.
@@ -117,7 +119,7 @@ flowchart TD
 
 ## SSRF defense
 
-Two layers, both in code (not relying on network ACLs).
+Three layers, all in code (not relying on network ACLs).
 
 ### Layer 1 — `app/core/url_validator.py`
 
@@ -133,15 +135,24 @@ Two layers, both in code (not relying on network ACLs).
 - **`BLOCKED_HOSTNAMES`** — `localhost`, AWS / Azure / GCP / Packet / Tencent / Oracle / Alibaba metadata endpoints (including the literal IPs `169.254.169.254` and `100.100.100.200` and `fd00:ec2::254`), `host.docker.internal`, `gateway.docker.internal`.
 - DNS resolution returns the full set of resolved IPs as the third tuple element. The scraper carries that set into Playwright as the per-request allow-set.
 
-### Layer 2 — Playwright route guard (`_make_ssrf_route_handler`)
+### Layer 2 — egress proxy (`app/services/egress_proxy.py`)
 
-Registered via `context.route("**/*", handler)` before any page is created. Runs for every navigation, subresource, redirect, and fetch issued by the page:
+This is the boundary. Chromium is launched with a SOCKS5 proxy that runs inside the API process on loopback, so every connection a page opens goes through it: navigations, redirects, subresources, iframes and WebSockets.
 
-1. Reapplies the resource-type performance filter.
-2. Re-parses the request URL; non-`http(s)` schemes pass through (data:, blob:, ws: handled by Playwright defaults).
-3. **Re-resolves the hostname every time**, so a name that has moved to an internal address since step 1 is refused. This narrows DNS rebinding but does not close it: Chromium does its own lookup after the check, and the checked IP is not pinned to the connection. Closing it needs an egress proxy that validates the address it connects to. WebSocket connections are not intercepted either.
-4. Aborts (`blockedbyclient`) if any resolved IP is in `BLOCKED_IP_NETWORKS` **or** is not in the allow-set captured by `validate_url` for the original navigation.
-5. Fail-closed on any handler exception.
+1. The proxy receives the hostname, not an address. Chromium does no lookup of its own (`--host-resolver-rules` makes any direct lookup fail).
+2. It resolves the name once and refuses the connection if **any** address is not public.
+3. It connects to the address it just checked. There is no second lookup, so DNS rebinding has nothing to change.
+4. `CONNECT` only, no UDP. WebRTC is told not to use non-proxied UDP.
+
+`tests/test_egress_proxy.py` runs a real Chromium against a page that tries a redirect, an iframe, a fetch, a WebSocket and a name whose DNS changes, and checks that a server on loopback receives no request.
+
+### Layer 3 — Playwright route guard (`app/services/route_guard.py`)
+
+An early filter registered with `context.route("**/*", handler)`. It drops heavy resource types and hosts outside the allow-set from `validate_url`, and aborts on any handler exception. It is not the boundary: Playwright does not call it for redirects or WebSockets.
+
+### What this does not cover
+
+The API process itself is not behind the proxy, only the browser is. The proxy filters by address, not by port, and there is no firewall rule on the container network behind it.
 
 Other hardening in the browser context: `ignore_https_errors=False` (was True in earlier revisions), `bypass_csp=True` (needed for some stealth init), and a JS init script that hides `navigator.webdriver`, fakes plugins/languages, and shims `window.chrome` and the permissions API.
 
