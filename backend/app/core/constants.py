@@ -120,49 +120,41 @@ _FALLBACK_USER_AGENTS: tuple[str, ...] = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
 )
 
 # Try to use browserforge for realistic header generation (like Scrapling)
 try:
-    from browserforge.headers import Browser, HeaderGenerator
-
-    def generate_headers(browser_mode: bool = True) -> dict:
-        """Generate realistic browser headers using browserforge.
-
-        In browser mode, matches Chrome/current OS to avoid fingerprinting red flags.
-        """
-        browsers = [Browser(name="chrome", min_version=141, max_version=143)]
-        if not browser_mode:
-            browsers.extend([
-                Browser(name="firefox", min_version=142),
-                Browser(name="edge", min_version=140),
-            ])
-        os_names = ("windows", "macos", "linux")
-        return HeaderGenerator(browser=browsers, os=os_names, device="desktop").generate()
-
-    def get_random_user_agent() -> str:
-        """Generate a realistic user agent via browserforge."""
-        return generate_headers(browser_mode=True).get(
-            "User-Agent", _FALLBACK_USER_AGENTS[0]
-        )
-
-    def get_browser_headers() -> dict:
-        """Generate a full set of realistic browser headers."""
-        return generate_headers(browser_mode=True)
+    from browserforge.headers import HeaderGenerator
 
     _HAS_BROWSERFORGE = True
-
 except ImportError:
     _HAS_BROWSERFORGE = False
 
-    def get_random_user_agent() -> str:
-        """Fallback: return a random user agent from hardcoded list."""
-        return random.choice(_FALLBACK_USER_AGENTS)
 
-    def get_browser_headers() -> dict:
-        """Fallback: return minimal headers with random UA."""
-        return {"User-Agent": get_random_user_agent()}
+def get_browser_headers() -> dict:
+    """Generate a full set of realistic desktop Chrome headers.
+
+    Chrome only, because Chromium sends them: it refuses Firefox's `Te: trailers`
+    and the page load fails. `strict` stops browserforge from quietly switching
+    browser when nothing matches, and there is no version window because its
+    dataset drops old versions over time.
+    """
+    if _HAS_BROWSERFORGE:
+        try:
+            return HeaderGenerator(
+                browser="chrome",
+                os=("windows", "macos", "linux"),
+                device="desktop",
+                strict=True,
+            ).generate()
+        except ValueError:
+            pass
+    return {"User-Agent": random.choice(_FALLBACK_USER_AGENTS)}
+
+
+def get_random_user_agent() -> str:
+    """Return a realistic desktop Chrome user agent."""
+    return get_browser_headers().get("User-Agent", _FALLBACK_USER_AGENTS[0])
 
 
 def generate_convincing_referer(url: str) -> str | None:
