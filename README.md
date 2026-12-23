@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/DevPedroGomes/scraping_agent/actions/workflows/deploy.yml/badge.svg)](https://github.com/DevPedroGomes/scraping_agent/actions/workflows/deploy.yml)
 
-A full-stack showcase that turns any public URL plus a natural-language prompt into structured JSON, checked against a schema when you define one. The frontend collects input, the backend renders the page in a hardened headless Chromium, converts the DOM to Markdown, and dispatches the cleaned content to the user's chosen LLM provider. The whole thing is engineered around a multi-layer SSRF / DNS-rebinding defense, prompt-injection isolation, per-key cache scoping, and IP-bound sessions.
+A full-stack showcase that turns any public URL plus a natural-language prompt into structured JSON, checked against a schema when you define one. The frontend collects input, the backend renders the page in a hardened headless Chromium, converts the DOM to Markdown, and dispatches the cleaned content to the user's chosen LLM provider. The whole thing is engineered around a multi-layer SSRF defense, prompt-injection isolation, per-key cache scoping, and IP-bound sessions.
 
 Live demo: <https://scraper.pgdev.com.br> (in the browser's language, English or Portuguese; free Groq models on a shared key, or bring your own key).
 
@@ -28,7 +28,7 @@ flowchart TD
         S2[per-session 10 req/min<br/>5 scrapes/session]
         V[validate_url<br/>SSRF v2 + IDNA + IPv6 unwrap<br/>returns allowed_ips set]
         BP[BrowserPool<br/>Playwright Chromium<br/>desktop browser profile]
-        RG[context.route '**/*'<br/>DNS-rebinding guard]
+        RG[context.route '**/*'<br/>per-request IP check]
         H2M[BeautifulSoup strip<br/>+ markdownify]
         TR2[truncate to 80% of<br/>model context window]
         CK[SQLiteCache.get<br/>key = sha256 url+actions+<br/>prompt+model+sha256 api_key]
@@ -105,7 +105,7 @@ flowchart TD
 2. **Per-session limits** — 10 req/min and 5 successful scrapes per session. Pre-cached examples bypass the scrape counter.
 3. **URL validation** — `validate_url` rejects bad schemes, normalizes the host, resolves DNS, and returns `(ok, error, allowed_ips)`.
 4. **Cache lookup** — key derived from `url + actions JSON + prompt + model + sha256(api_key)[:16]`, all hashed with SHA-256. Hit returns the stored response with `cache_hit=True`.
-5. **Page fetch** — `BrowserPool` reuses a single Chromium instance and creates a fresh context per request (cookie isolation). Resource-type filter blocks images/media. The DNS-rebinding route handler is registered on the context **before** `new_page()` so it intercepts the first navigation.
+5. **Page fetch** — `BrowserPool` reuses a single Chromium instance and creates a fresh context per request (cookie isolation). Resource-type filter blocks images/media. The route handler that checks IPs is registered on the context **before** `new_page()` so it intercepts the first navigation.
 6. **Optional page actions** — `click`, `scroll`, `wait`, `type` (best-effort, individual failures don't abort the run).
 7. **HTML cleanup** — BeautifulSoup strips `script/style/nav/footer/header/aside/iframe/svg/canvas/video/audio/form/input/button/select/textarea` and HTML comments.
 8. **Markdown conversion** — `markdownify` with ATX headings, dash bullets, anchors stripped; whitespace collapsed.
@@ -115,7 +115,7 @@ flowchart TD
 12. **Output validation** — when `output_schema` is supplied, required fields and types are checked, and a required field the model returned as `null` is reported as not found on the page. Without a schema nothing is validated: `validation_passed` is `null` and the UI labels the result "No schema validation". Result, validation status, token usage, cost estimate, and timing breakdown are returned.
 13. **Cache write** — full response is stored under the same per-key scope.
 
-## SSRF + DNS-rebinding defense
+## SSRF defense
 
 Two layers, both in code (not relying on network ACLs).
 
@@ -139,7 +139,7 @@ Registered via `context.route("**/*", handler)` before any page is created. Runs
 
 1. Reapplies the resource-type performance filter.
 2. Re-parses the request URL; non-`http(s)` schemes pass through (data:, blob:, ws: handled by Playwright defaults).
-3. **Re-resolves the hostname every time.** This is the DNS-rebinding defense — an attacker can't validate a public IP at step 1 then return `127.0.0.1` on the second lookup.
+3. **Re-resolves the hostname every time**, so a name that has moved to an internal address since step 1 is refused. This narrows DNS rebinding but does not close it: Chromium does its own lookup after the check, and the checked IP is not pinned to the connection. Closing it needs an egress proxy that validates the address it connects to. WebSocket connections are not intercepted either.
 4. Aborts (`blockedbyclient`) if any resolved IP is in `BLOCKED_IP_NETWORKS` **or** is not in the allow-set captured by `validate_url` for the original navigation.
 5. Fail-closed on any handler exception.
 
