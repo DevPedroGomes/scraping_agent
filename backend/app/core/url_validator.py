@@ -57,6 +57,20 @@ ALLOWED_SCHEMES = {"http", "https"}
 _DOTTED_QUAD_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
 
 
+def ip_is_blocked(ip_str: str) -> bool:
+    """True for anything that is not a public unicast address."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return True
+    # ::ffff:127.0.0.1 connects to 127.0.0.1, so judge the address inside it
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if not ip.is_global or ip.is_multicast:
+        return True
+    return any(ip in network for network in BLOCKED_IP_NETWORKS)
+
+
 def _normalize_hostname(hostname: str) -> tuple[str | None, str | None]:
     """Normalize a hostname before DNS resolution.
 
@@ -156,9 +170,8 @@ def validate_url(url: str) -> tuple[bool, str | None, set[str] | None]:
         except ValueError:
             continue
 
-        for network in BLOCKED_IP_NETWORKS:
-            if ip in network:
-                return False, "Access to private/internal network addresses is not allowed.", None
+        if ip_is_blocked(ip_str):
+            return False, "Access to private/internal network addresses is not allowed.", None
 
         allowed_ips.add(str(ip))
 

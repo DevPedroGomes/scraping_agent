@@ -98,5 +98,5 @@ networks:
     driver: bridge
     # NOTE: cannot be `internal: true` — backend needs outbound DNS + HTTP to
     # reach scrape targets and BYOK LLM provider (Groq/OpenRouter). The SSRF
-    # guard in `app/services/scraper_service.py::is_safe_url` already blocks
-    # private/loopback/metadata IPs, so opening egress is safe.
+    # boundary for the browser is `app/services/egress_proxy.py`, which only
+    # connects to public addresses.
